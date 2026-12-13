@@ -578,6 +578,9 @@ export class MinimizedWindowsManager {
         });
         this._windowSignals.clear();
 
+        if (this._separatorLater)
+            global.compositor.get_laters().remove(this._separatorLater);
+
         // Destroy separator
         if (this._separator) {
             this._separator.destroy();
@@ -787,13 +790,12 @@ export class MinimizedWindowsManager {
      * @private
      */
     _updateSeparator() {
-        if (!this._box || this._box.is_destroyed?.()) return;
+        if (this._separatorLater) return;
 
         // Use the compositor's laters queue
         const laters = global.compositor.get_laters();
-        laters.add(Meta.LaterType.BEFORE_REDRAW, () => {
-            if (!this._box || this._box.is_destroyed?.())
-                return GLib.SOURCE_REMOVE;
+        this._separatorLater = laters.add(Meta.LaterType.BEFORE_REDRAW, () => {
+            this._separatorLater = null;
 
             const hasNonDriveCustomItems =
                 this._icons.size > 0 || this._shortcutsManager.hasShortcuts();
@@ -902,7 +904,8 @@ export class MinimizedWindowsManager {
         };
 
         if (!Workspace.prototype._sharedOverviewFilters_mrPixel) {
-            GLib.idle_add(GLib.PRIORITY_LOW, () => {
+            this._filterIdle = GLib.idle_add(GLib.PRIORITY_LOW, () => {
+                this._filterIdle = null;
                 installFilter();
                 return GLib.SOURCE_REMOVE;
             });
@@ -917,6 +920,8 @@ export class MinimizedWindowsManager {
      * @private
      */
     _restoreOverview() {
+        if (this._filterIdle) GLib.Source.remove(this._filterIdle);
+
         if (
             Workspace.prototype._sharedOverviewFilters_mrPixel &&
             this._dashItOverviewFilter

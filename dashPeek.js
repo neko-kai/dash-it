@@ -884,13 +884,23 @@ class DashPeekManager extends GObject.Object {
 
         const D = DashPeekManager.ANIM_DURATION;
         const R = DashPeekManager.BOUNCE_RATIO;
+        const completedMinimize = this._origCompletedMinimize;
+        const finish = () => {
+            actor.hide();
+            this._resetActor(actor);
+            completedMinimize(actor);
+        };
 
         actor.ease({
             scale_x: DashPeekManager.BOUNCE_SCALE,
             scale_y: DashPeekManager.BOUNCE_SCALE,
             duration: D * R,
             mode: Clutter.AnimationMode.EASE_OUT_QUAD,
-            onStopped: () => {
+            onStopped: finished => {
+                if (!finished) {
+                    finish();
+                    return;
+                }
                 actor.ease({
                     scale_x: 0,
                     scale_y: 0,
@@ -899,11 +909,7 @@ class DashPeekManager extends GObject.Object {
                     opacity: 0,
                     duration: D * (1 - R),
                     mode: Clutter.AnimationMode.EASE_IN_EXPO,
-                    onStopped: () => {
-                        actor.hide();
-                        this._resetActor(actor);
-                        this._origCompletedMinimize(actor);
-                    },
+                    onStopped: finish,
                 });
             },
         });
@@ -1012,9 +1018,6 @@ class DashPeekManager extends GObject.Object {
 /** @type {DashPeekManager|null} */
 let _peekManager = null;
 
-/** @type {number|null} */
-let _startupId = null;
-
 /**
  * @param {Gio.Settings} settings
  * @returns {void}
@@ -1022,15 +1025,7 @@ let _startupId = null;
 export function enable(settings) {
     if (_peekManager) return;
 
-    if (Main.layoutManager._startingUp) {
-        _startupId = Main.layoutManager.connect('startup-complete', () => {
-            Main.layoutManager.disconnect(_startupId);
-            _startupId = null;
-            _peekManager = new DashPeekManager(settings);
-        });
-    } else {
-        _peekManager = new DashPeekManager(settings);
-    }
+    _peekManager = new DashPeekManager(settings);
 
     Main.wm.addKeybinding(
         'toggle-dash',
@@ -1047,14 +1042,8 @@ export function enable(settings) {
  * @returns {void}
  */
 export function disable() {
-    if (_startupId) {
-        Main.layoutManager.disconnect(_startupId);
-        _startupId = null;
-    }
-
-    Main.wm.removeKeybinding('toggle-dash');
-
     if (!_peekManager) return;
+    Main.wm.removeKeybinding('toggle-dash');
     _peekManager.destroy();
     _peekManager = null;
 }

@@ -9,6 +9,9 @@
  */
 
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import {Dash} from 'resource:///org/gnome/shell/ui/dash.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as DashExtension from './dashExtension.js';
 import * as DashPeek from './dashPeek.js';
@@ -21,30 +24,62 @@ export default class DashItExtension extends Extension {
         this._resource = Gio.Resource.load(`${this.path}/resources.gresource`);
         Gio.resources_register(this._resource);
 
-        if (this._settings.get_boolean('peek-enabled'))
-            DashPeek.enable(this._settings);
-            
-        DashExtension.enable(this._settings, DashPeek.getManager());
+        Main.uiGroup.connectObject('destroy', () => this.disable(), this);
+        const queueSync = () => this._queueSync();
+        this._settings.connectObject('changed::peek-enabled', queueSync, this);
+        Main.extensionManager.connectObject('extension-state-changed', queueSync, this);
+        if (Main.layoutManager._startingUp)
+            Main.layoutManager.connectObject('startup-complete', queueSync, this);
+        else
+            this._queueSync();
+    }
 
-        this._peekSettingId = this._settings.connect(
-            'changed::peek-enabled',
-            () => {
-                this._settings.get_boolean('peek-enabled')
-                    ? DashPeek.enable(this._settings)
-                    : DashPeek.disable();
-            }
-        );
+    _queueSync() {
+        if (Main.layoutManager._startingUp || this._syncId) return;
+
+        this._syncId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._syncId = null;
+            this._syncDash();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _syncDash() {
+        const dash = Main.overview.dash;
+        const peek = dash instanceof Dash && this._settings.get_boolean('peek-enabled');
+        if (dash === this._dash && peek === !!DashPeek.getManager()) return;
+
+        this._unbindDash();
+        if (!dash?._box) return;
+
+        this._dash = dash;
+        dash.connectObject('destroy', () => {
+            this._unbindDash();
+            this._queueSync();
+        }, this);
+        if (peek) DashPeek.enable(this._settings);
+        DashExtension.enable(this._settings, DashPeek.getManager());
+    }
+
+    _unbindDash() {
+        if (!this._dash) return;
+
+        this._dash.disconnectObject(this);
+        this._dash = null;
+        DashExtension.disable();
+        DashPeek.disable();
     }
 
     disable() {
-        DashPeek.disable();
-
-        if (this._peekSettingId) {
-            this._settings?.disconnect(this._peekSettingId);
-            this._peekSettingId = null;
+        Main.uiGroup.disconnectObject(this);
+        Main.layoutManager.disconnectObject(this);
+        Main.extensionManager.disconnectObject(this);
+        this._settings.disconnectObject(this);
+        if (this._syncId) {
+            GLib.Source.remove(this._syncId);
+            this._syncId = null;
         }
-
-        DashExtension.disable();
+        this._unbindDash();
 
         // Unregister resource
         if (this._resource) {

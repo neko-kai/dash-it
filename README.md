@@ -4,6 +4,8 @@ Dash It! is a Dash extension for GNOME Shell inspired by the macOS Dock. The min
 
 The extension relocates minimized windows from the workspace view to the Dash, freeing up space for a larger active window view to provide a more Mac-like Exposé-style UI/UX.
 
+This fork also supports Dash to Dock (tested with version 110 on GNOME Shell 51). Thumbnails follow the primary dock. Dash Peek pauses while Dash to Dock is active and resumes on the native Dash if enabled.
+
 ### Key Features:
 
 - **Live Minimized Windows:** Minimized windows appear in the Dash as live thumbnail icons in a dedicated zone, sorted by most recent use.
