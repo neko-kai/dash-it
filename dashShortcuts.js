@@ -945,6 +945,12 @@ export class DashShortcutsManager {
     _teardownVolumes() {
         if (!this._volumeMonitor) return;
 
+        this._signals = this._signals.filter(({obj, id}) => {
+            if (obj !== this._volumeMonitor) return true;
+            obj.disconnect(id);
+            return false;
+        });
+
         if (this._volumeSeparator) {
             this._volumeSeparator.destroy();
             this._volumeSeparator = null;
