@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [[ ${1:-} == --help ]]; then
-    printf '%s\n' 'DOCK_DIR=/path/to/dash-to-dock@micxgx.gmail.com bash tests/run.sh [minimize|replug|startup|startup-dock|trash|rollback]...' \
+    printf '%s\n' 'DOCK_DIR=/path/to/dash-to-dock@micxgx.gmail.com bash tests/run.sh [minimize|replug|startup|startup-dock|trash|folder|rollback]...' \
         'Runs all cases by default. Override DASH_IT_DIR, GNOME_SHELL, GTK4_DEMO or XDG_DATA_DIRS as needed.' \
         'Requires headless GNOME Shell, gtk4-demo, gsettings, dbus-run-session, timeout and (for replug) PipeWire.'
     exit 0
@@ -20,11 +20,11 @@ done
 demo=$(command -v "${GTK4_DEMO:-gtk4-demo}") || { echo 'Set GTK4_DEMO to gtk4-demo' >&2; exit 1; }
 root=$(mktemp -d "${TMPDIR:-/tmp}/dash-it.XXXXXX")
 trap 'rm -rf -- "$root"' EXIT
-if (($# == 0)); then set -- minimize replug startup startup-dock trash rollback; fi
+if (($# == 0)); then set -- minimize replug startup startup-dock trash folder rollback; fi
 failed=0
 for scenario; do
     case $scenario in
-        minimize|replug|startup|startup-dock|trash|rollback) ;;
+        minimize|replug|startup|startup-dock|trash|folder|rollback) ;;
         *) echo "Unknown scenario: $scenario (see --help)" >&2; exit 1 ;;
     esac
     dir=$(mktemp -d "$root/XXXXXX")
@@ -54,6 +54,12 @@ peek=false
 trash=false
 [[ $SCENARIO == minimize ]] && peek=true
 [[ $SCENARIO == trash ]] && trash=true
+if [[ $SCENARIO == folder ]]; then
+    mkdir -p "$XDG_CONFIG_HOME" "$HOME/Incoming files"
+    printf '%s\n' 'XDG_DOWNLOAD_DIR="$HOME/Incoming files"' > "$XDG_CONFIG_HOME/user-dirs.dirs"
+    gsettings --schemadir "$DASH_IT_DIR/schemas" set org.gnome.shell.extensions.dash-it folder-path "$HOME/Incoming files"
+    gsettings --schemadir "$DASH_IT_DIR/schemas" set org.gnome.shell.extensions.dash-it show-folder true
+fi
 if [[ $SCENARIO == rollback ]]; then
     enabled="'lifecycle@local'"
     peek=true

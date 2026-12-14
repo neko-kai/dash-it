@@ -15,6 +15,7 @@ import GObject from 'gi://GObject';
 import Gtk from 'gi://Gtk';
 
 import {gettext as _} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
+import {folderIcon, migrateFolder, resolveFolderPath} from '../folderPath.js';
 
 /**
  * Main preferences page for Dash It!
@@ -81,34 +82,9 @@ export class SettingsPage extends Adw.PreferencesPage {
             })
         );
 
-        // Stateful action group for radio-style folder selection.
-        // Uses GMenuModel + Gio.SimpleAction so GTK handles the radio
+        migrateFolder(this._settings);
         const actionGroup = new Gio.SimpleActionGroup();
-
-        const currentFolderPath =
-            this._settings.get_string('folder-path') || GLib.get_home_dir();
-
-        const folderAction = new Gio.SimpleAction({
-            name: 'select-folder',
-            parameter_type: GLib.VariantType.new('s'),
-            state: new GLib.Variant('s', currentFolderPath),
-        });
-
-        folderAction.connect('activate', (action, parameter) => {
-            const chosenPath = parameter.get_string()[0];
-            this._settings.set_string('folder-path', chosenPath);
-            action.set_state(parameter);
-        });
-
-        actionGroup.add_action(folderAction);
-
-        // Keep action state in sync if settings change externally
-        this._settings.connect('changed::folder-path', () => {
-            const path =
-                this._settings.get_string('folder-path') || GLib.get_home_dir();
-            folderAction.set_state(new GLib.Variant('s', path));
-        });
-
+        actionGroup.add_action(this._settings.create_action('folder'));
         this.insert_action_group('prefs', actionGroup);
 
         // Menu button — icon updates to reflect the currently selected folder
@@ -118,122 +94,38 @@ export class SettingsPage extends Adw.PreferencesPage {
             valign: Gtk.Align.CENTER,
         });
 
-        const updateFolderButtonIcon = () => {
-            const currentPath = this._settings.get_string('folder-path');
-
-            const xdgSymbolicMap = {
-                [GLib.get_user_special_dir(
-                    GLib.UserDirectory.DIRECTORY_DESKTOP
-                )]: 'user-desktop-symbolic',
-                [GLib.get_user_special_dir(
-                    GLib.UserDirectory.DIRECTORY_DOCUMENTS
-                )]: 'folder-documents-symbolic',
-                [GLib.get_user_special_dir(
-                    GLib.UserDirectory.DIRECTORY_DOWNLOAD
-                )]: 'folder-download-symbolic',
-                [GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_MUSIC)]:
-                    'folder-music-symbolic',
-                [GLib.get_user_special_dir(
-                    GLib.UserDirectory.DIRECTORY_PICTURES
-                )]: 'folder-pictures-symbolic',
-                // Projects Directory Support
-                ...('DIRECTORY_PROJECTS' in GLib.UserDirectory && {
-                    [GLib.get_user_special_dir(
-                        GLib.UserDirectory.DIRECTORY_PROJECTS
-                    )]: 'folder-projects-symbolic',
-                }),
-                [GLib.get_user_special_dir(
-                    GLib.UserDirectory.DIRECTORY_PUBLIC_SHARE
-                )]: 'folder-publicshare-symbolic',
-                [GLib.get_user_special_dir(
-                    GLib.UserDirectory.DIRECTORY_VIDEOS
-                )]: 'folder-videos-symbolic',
-                [GLib.get_home_dir()]: 'user-home-symbolic',
-            };
-
-            // Empty string = Home default — show user-home-symbolic
-            folderButton.icon_name =
-                xdgSymbolicMap[currentPath] ??
-                (currentPath === '' ? 'user-home-symbolic' : 'folder-symbolic');
+        const updateFolder = () => {
+            const id = this._settings.get_string('folder');
+            folderButton.icon_name = `${folderIcon(id)}-symbolic`;
         };
 
-        updateFolderButtonIcon();
-        this._settings.connect('changed::folder-path', () =>
-            updateFolderButtonIcon()
-        );
+        updateFolder();
+        this._settings.connect('changed::folder', updateFolder);
 
         // Build the GMenuModel — radio items handled natively by GTK
         const menuModel = new Gio.Menu();
 
-        const xdgFolders = [
-            {
-                label: _('Desktop'),
-                path: GLib.get_user_special_dir(
-                    GLib.UserDirectory.DIRECTORY_DESKTOP
-                ),
-            },
-            {
-                label: _('Documents'),
-                path: GLib.get_user_special_dir(
-                    GLib.UserDirectory.DIRECTORY_DOCUMENTS
-                ),
-            },
-            {
-                label: _('Downloads'),
-                path: GLib.get_user_special_dir(
-                    GLib.UserDirectory.DIRECTORY_DOWNLOAD
-                ),
-            },
-            {
-                label: _('Music'),
-                path: GLib.get_user_special_dir(
-                    GLib.UserDirectory.DIRECTORY_MUSIC
-                ),
-            },
-            {
-                label: _('Pictures'),
-                path: GLib.get_user_special_dir(
-                    GLib.UserDirectory.DIRECTORY_PICTURES
-                ),
-            },
-            {
-                label: _('Public'),
-                path: GLib.get_user_special_dir(
-                    GLib.UserDirectory.DIRECTORY_PUBLIC_SHARE
-                ),
-            },
-            {
-                label: _('Videos'),
-                path: GLib.get_user_special_dir(
-                    GLib.UserDirectory.DIRECTORY_VIDEOS
-                ),
-            },
-        ];
+        const xdgFolders = {
+            desktop: _('Desktop'),
+            documents: _('Documents'),
+            downloads: _('Downloads'),
+            music: _('Music'),
+            pictures: _('Pictures'),
+            projects: _('Projects'),
+            public: _('Public'),
+            videos: _('Videos'),
+        };
 
-        // Safely check and add Projects if supported, inserted alphabetically
-        if ('DIRECTORY_PROJECTS' in GLib.UserDirectory) {
-            const projectsPath = GLib.get_user_special_dir(
-                GLib.UserDirectory.DIRECTORY_PROJECTS
-            );
-            if (projectsPath) {
-                xdgFolders.splice(5, 0, {
-                    label: _('Projects'),
-                    path: projectsPath,
-                });
-            }
-        }
-
-        const finalFolders = xdgFolders.filter(f => f.path !== null);
-
-        finalFolders.forEach(folder => {
+        for (const [id, label] of Object.entries(xdgFolders)) {
+            if (!resolveFolderPath(id)) continue;
             const menuItem = new Gio.MenuItem();
-            menuItem.set_label(folder.label);
+            menuItem.set_label(label);
             menuItem.set_action_and_target_value(
-                'prefs.select-folder',
-                new GLib.Variant('s', folder.path)
+                'prefs.folder',
+                new GLib.Variant('s', id)
             );
             menuModel.append_item(menuItem);
-        });
+        }
 
         folderButton.set_popover(Gtk.PopoverMenu.new_from_model(menuModel));
 

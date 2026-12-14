@@ -113,6 +113,35 @@ async function replug(win, native, session) {
     checkOverview(win, native, true);
 }
 
+async function folder(native, settings) {
+    const home = Gio.File.new_for_path(GLib.get_home_dir());
+    const downloads = home.get_child('Incoming files');
+    const checkFolder = expected => {
+        const shortcuts = native._box.get_children().filter(item => item._uri);
+        check(shortcuts.length === 1 && shortcuts[0]._uri === expected.get_uri(),
+            `Expected ${expected.get_uri()}, got ${shortcuts.map(item => item._uri)}`);
+    };
+    checkFolder(downloads);
+    check(settings.get_string('folder') === 'downloads' && !settings.get_user_value('folder-path'),
+        'Legacy folder selection did not migrate');
+    const action = settings.create_action('folder');
+    action.activate(new GLib.Variant('s', 'home'));
+    await wait(100);
+    checkFolder(home);
+    action.activate(new GLib.Variant('s', 'downloads'));
+    await wait(100);
+    checkFolder(downloads);
+    const moved = home.get_child('Relocated');
+    moved.make_directory(null);
+    GLib.file_set_contents(GLib.build_filenamev([GLib.get_user_config_dir(), 'user-dirs.dirs']),
+        'XDG_DOWNLOAD_DIR="$HOME/Relocated"\n');
+    for (let i = 0; i < 40 && !native._box.get_children().some(item => item._uri === moved.get_uri()); i++)
+        await wait(50);
+    checkFolder(moved);
+    check(settings.get_string('folder') === 'downloads' && !settings.get_user_value('folder-path'),
+        'Moving Downloads changed the saved choice');
+}
+
 async function trash(win, native, settings) {
     let unsupported = false;
     try {
@@ -206,6 +235,10 @@ async function run() {
             return;
         }
         const settings = Main.extensionManager.lookup(dashIt).stateObj.getSettings();
+        if (scenario === 'folder') {
+            await folder(native, settings);
+            return;
+        }
         if (scenario === 'trash') {
             await trash(win, native, settings);
             return;

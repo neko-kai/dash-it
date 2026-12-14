@@ -1,15 +1,29 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <schemalist gettext-domain="dash-it">
+  <enum id="org.gnome.shell.extensions.dash-it.Folder">
+    <value nick="home" value="0"/>
+    <value nick="desktop" value="1"/>
+    <value nick="documents" value="2"/>
+    <value nick="downloads" value="3"/>
+    <value nick="music" value="4"/>
+    <value nick="pictures" value="5"/>
+    <value nick="projects" value="6"/>
+    <value nick="public" value="7"/>
+    <value nick="videos" value="8"/>
+  </enum>
   <schema id="org.gnome.shell.extensions.dash-it" path="/org/gnome/shell/extensions/dash-it/">
     <key name="show-folder" type="b">
       <default>false</default>
       <summary>Show folder shortcut in Dash</summary>
       <description>Adds a user directory shortcut icon to the Dash</description>
     </key>
+    <key name="folder" enum="org.gnome.shell.extensions.dash-it.Folder">
+      <default>'home'</default>
+      <summary>Folder shortcut location</summary>
+    </key>
     <key name="folder-path" type="s">
       <default>''</default>
-      <summary>Folder shortcut path</summary>
-      <description>Path to the folder shown as a shortcut in the Dash</description>
+      <summary>Legacy shortcut path used to migrate an existing selection</summary>
     </key>
     <key name="show-trash" type="b">
       <default>false</default>

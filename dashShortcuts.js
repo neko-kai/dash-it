@@ -29,6 +29,7 @@ import * as IconGrid from 'resource:///org/gnome/shell/ui/iconGrid.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import * as Util from 'resource:///org/gnome/shell/misc/util.js';
+import {folderIcon, migrateFolder, resolveFolderPath} from './folderPath.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // DASH SHORTCUT ICON
@@ -543,6 +544,7 @@ export class DashShortcutsManager {
      * @private
      */
     _setup() {
+        if (this._settings) migrateFolder(this._settings);
         if (this._settings?.get_boolean('show-folder')) this._addFolder();
         if (this._settings?.get_boolean('show-trash')) this._addTrash();
         if (this._settings?.get_boolean('show-volumes')) this._setupVolumes();
@@ -556,13 +558,14 @@ export class DashShortcutsManager {
             this._reorderShortcuts();
         });
 
-        this._connectSignal(this._settings, 'changed::folder-path', () => {
+        const refreshFolder = () => {
             if (this._settings.get_boolean('show-folder')) {
                 this._removeFolder();
                 this._addFolder();
                 this._reorderShortcuts();
             }
-        });
+        };
+        this._connectSignal(this._settings, 'changed::folder', refreshFolder);
 
         this._connectSignal(this._settings, 'changed::show-trash', () => {
             if (this._settings.get_boolean('show-trash')) this._addTrash();
@@ -637,9 +640,22 @@ export class DashShortcutsManager {
     _addFolder() {
         if (this._folderIcon) return;
 
-        const savedPath = this._settings?.get_string('folder-path') ?? '';
+        const id = this._settings.get_string('folder');
+        if (id !== 'home' && !this._folderMonitor) {
+            const config = GLib.build_filenamev([GLib.get_user_config_dir(), 'user-dirs.dirs']);
+            this._folderMonitor = Gio.File.new_for_path(config).monitor_file(
+                Gio.FileMonitorFlags.NONE, null
+            );
+            this._folderMonitor.connectObject('changed', () => {
+                this._removeFolder();
+                this._addFolder();
+                this._reorderShortcuts();
+            }, this);
+        }
+        GLib.reload_user_special_dirs_cache();
+        const folderPath = resolveFolderPath(id);
+        if (!folderPath) return;
         const homePath = GLib.get_home_dir();
-        const folderPath = savedPath !== '' ? savedPath : homePath;
 
         const folderName =
             folderPath === homePath
@@ -647,38 +663,10 @@ export class DashShortcutsManager {
                 : (folderPath.split('/').filter(Boolean).pop() ?? 'Home');
         const folderUri = Gio.File.new_for_path(folderPath).get_uri();
 
-        const xdgIconMap = {
-            [homePath]: 'user-home',
-            [GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DESKTOP)]:
-                'user-desktop',
-            [GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOCUMENTS)]:
-                'folder-documents',
-            [GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD)]:
-                'folder-download',
-            [GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_MUSIC)]:
-                'folder-music',
-            [GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES)]:
-                'folder-pictures',
-            [GLib.get_user_special_dir(
-                GLib.UserDirectory.DIRECTORY_PUBLIC_SHARE
-            )]: 'folder-publicshare',
-            [GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_VIDEOS)]:
-                'folder-videos',
-        };
-
-        if ('DIRECTORY_PROJECTS' in GLib.UserDirectory) {
-            const projectsPath = GLib.get_user_special_dir(
-                GLib.UserDirectory.DIRECTORY_PROJECTS
-            );
-            if (projectsPath) xdgIconMap[projectsPath] = 'folder-projects';
-        }
-
-        const folderIcon = xdgIconMap[folderPath] ?? 'folder';
-
         this._folderIcon = new DashShortcutIcon(
             this._dash,
             folderName,
-            folderIcon,
+            folderIcon(id),
             this._dash.iconSize,
             folderUri
         );
@@ -720,8 +708,8 @@ export class DashShortcutsManager {
             {
                 label: _('Unpin'),
                 action: () => {
-                    this._settings?.set_string('folder-path', '');
-                    this._settings?.set_boolean('show-folder', false);
+                    if (!this._settings.set_boolean('show-folder', false)) return;
+                    this._settings.reset('folder');
                     Main.notify(
                         _('%s has been unpinned from the dash.').format(
                             folderName
@@ -738,6 +726,11 @@ export class DashShortcutsManager {
      * @private
      */
     _removeFolder() {
+        if (this._folderMonitor) {
+            this._folderMonitor.disconnectObject(this);
+            this._folderMonitor.cancel();
+            this._folderMonitor = null;
+        }
         if (!this._folderIcon) return;
         this._box.remove_child(this._folderIcon);
         this._folderIcon.destroy();
