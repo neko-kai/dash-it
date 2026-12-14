@@ -46,25 +46,32 @@ export default class DashItExtension extends Extension {
 
     _syncDash() {
         const dash = Main.overview.dash;
-        const peek = dash instanceof Dash && this._settings.get_boolean('peek-enabled');
+        const native = dash instanceof Dash;
+        const peek = native && this._settings.get_boolean('peek-enabled');
         if (dash === this._dash && peek === !!DashPeek.getManager()) return;
 
         this._unbindDash();
         if (!dash?._box) return;
 
-        this._dash = dash;
-        dash.connectObject('destroy', () => {
+        try {
+            if (peek) DashPeek.enable(this._settings);
+            DashExtension.enable(this._settings, DashPeek.getManager());
+
+            this._dash = dash;
+            dash.connectObject('destroy', () => {
+                this._unbindDash();
+                this._queueSync();
+            }, this);
+            if (native)
+                dash.connectObject('notify::visible', () => this._queueSync(), this);
+        } catch (error) {
             this._unbindDash();
-            this._queueSync();
-        }, this);
-        if (peek) DashPeek.enable(this._settings);
-        DashExtension.enable(this._settings, DashPeek.getManager());
+            logError(error, 'Dash It! Failed to bind the dash');
+        }
     }
 
     _unbindDash() {
-        if (!this._dash) return;
-
-        this._dash.disconnectObject(this);
+        this._dash?.disconnectObject(this);
         this._dash = null;
         DashExtension.disable();
         DashPeek.disable();

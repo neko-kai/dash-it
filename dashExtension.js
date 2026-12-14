@@ -543,14 +543,18 @@ export class MinimizedWindowsManager {
             this._box,
             settings
         );
-        
-        this._peekManager = peekManager;
-        
-        this._setupGlobalSignals();
-        this._overrideOverview();
 
-        this._hookExistingWindows();
-        this._refresh();
+        this._peekManager = peekManager;
+
+        try {
+            this._setupGlobalSignals();
+            this._hookExistingWindows();
+            this._refresh();
+            this._overrideOverview();
+        } catch (error) {
+            this.destroy();
+            throw error;
+        }
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -564,8 +568,6 @@ export class MinimizedWindowsManager {
      */
     destroy() {
         this._restoreOverview();
-
-        this._restoreGetRunning();
 
         // Disconnect all signals
         this._signals.forEach(({obj, id}) => obj.disconnect(id));
@@ -599,6 +601,7 @@ export class MinimizedWindowsManager {
         this._shortcutsManager.destroy();
         this._shortcutsManager = null;
 
+        this._restoreGetRunning();
         this._dash = null;
         this._box = null;
         this._settings = null;
@@ -719,6 +722,7 @@ export class MinimizedWindowsManager {
         }
 
         this._box.insert_child_at_index(icon, insertIndex);
+        this._icons.set(win.get_id(), icon);
         this._dash._hookUpLabel(icon, icon);
 
         // 1. UPDATE VISIBILITY CHECK FOR DASH PEEK
@@ -741,7 +745,6 @@ export class MinimizedWindowsManager {
             mode: Clutter.AnimationMode.EASE_OUT_QUAD,
         });
 
-        this._icons.set(win.get_id(), icon);
         this._hookWindow(win);
     }
 
@@ -866,51 +869,65 @@ export class MinimizedWindowsManager {
      * @private
      */
     _overrideOverview() {
-        const installFilter = () => {
-            if (!Workspace.prototype._sharedOverviewFilters_mrPixel) {
-                Workspace.prototype._sharedOverviewFilters_mrPixel = new Set();
-                Workspace.prototype._originalIsOverviewWindow_mrPixel =
-                    Workspace.prototype._isOverviewWindow;
+        if (!Workspace.prototype._sharedOverviewFilters_mrPixel) {
+            Workspace.prototype._sharedOverviewFilters_mrPixel = new Set();
+            Workspace.prototype._originalIsOverviewWindow_mrPixel =
+                Workspace.prototype._isOverviewWindow;
 
-                const dispatcher = function (win) {
-                    const show =
-                        Workspace.prototype._originalIsOverviewWindow_mrPixel.call(
-                            this,
-                            win
-                        );
-                    if (!show) return false;
+            const dispatcher = function (win) {
+                const show =
+                    Workspace.prototype._originalIsOverviewWindow_mrPixel.call(
+                        this,
+                        win
+                    );
+                if (!show) return false;
 
-                    for (const filter of this._sharedOverviewFilters_mrPixel) {
-                        if (!filter.call(this, win)) return false;
-                    }
-                    return true;
-                };
-
-                Workspace.prototype._sharedOverviewDispatcher_mrPixel =
-                    dispatcher;
-                Workspace.prototype._isOverviewWindow = dispatcher;
-            }
-
-            this._dashItOverviewFilter = function (win) {
-                let metaWindow = win;
-                if (win.get_meta_window) metaWindow = win.get_meta_window();
-                if (metaWindow && metaWindow.minimized) return false;
+                for (const filter of this._sharedOverviewFilters_mrPixel) {
+                    if (!filter.call(this, win)) return false;
+                }
                 return true;
             };
 
-            Workspace.prototype._sharedOverviewFilters_mrPixel.add(
-                this._dashItOverviewFilter
-            );
+            Workspace.prototype._sharedOverviewDispatcher_mrPixel = dispatcher;
+            Workspace.prototype._isOverviewWindow = dispatcher;
+        }
+
+        this._dashItOverviewFilter = function (win) {
+            let metaWindow = win;
+            if (win.get_meta_window) metaWindow = win.get_meta_window();
+            if (metaWindow && metaWindow.minimized) return false;
+            return true;
         };
 
-        if (!Workspace.prototype._sharedOverviewFilters_mrPixel) {
-            this._filterIdle = GLib.idle_add(GLib.PRIORITY_LOW, () => {
-                this._filterIdle = null;
-                installFilter();
-                return GLib.SOURCE_REMOVE;
-            });
-        } else {
-            installFilter();
+        Workspace.prototype._sharedOverviewFilters_mrPixel.add(
+            this._dashItOverviewFilter
+        );
+
+        for (const win of global.display.list_all_windows()) {
+            if (win.minimized) this._syncOverviewWindow(win);
+        }
+    }
+
+    _syncOverviewWindow(win) {
+        if (!Main.overview.visible || Main.overview.closing) return;
+
+        const display = Main.overview._overview.controls._workspacesDisplay;
+        for (const view of display._workspacesViews) {
+            const workspaces = view._workspacesView ?? view;
+            for (const workspace of workspaces.get_children()) {
+                if (!(workspace instanceof Workspace)) continue;
+                if (win.minimized) {
+                    if (workspace.containsMetaWindow(win))
+                        workspace._doRemoveWindow(win);
+                    continue;
+                }
+
+                const handlers = workspace._skipTaskbarSignals;
+                const previous = handlers.get(win);
+                workspace._doAddWindow(win);
+                if (previous && previous !== handlers.get(win))
+                    win.disconnect(previous);
+            }
         }
     }
 
@@ -920,8 +937,6 @@ export class MinimizedWindowsManager {
      * @private
      */
     _restoreOverview() {
-        if (this._filterIdle) GLib.Source.remove(this._filterIdle);
-
         if (
             Workspace.prototype._sharedOverviewFilters_mrPixel &&
             this._dashItOverviewFilter
@@ -1017,7 +1032,7 @@ export class MinimizedWindowsManager {
         this._dash._appSystem = Shell.AppSystem.get_default();
 
         this._getRunningPatched = false;
-        this._refresh();
+        this._dash._queueRedisplay();
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -1175,6 +1190,7 @@ export class MinimizedWindowsManager {
         if (this._windowSignals.has(winId)) return;
 
         const ids = [];
+        this._windowSignals.set(winId, ids);
 
         // Monitor minimize/unminimize
         ids.push(
@@ -1183,7 +1199,6 @@ export class MinimizedWindowsManager {
                     global.workspace_manager.get_active_workspace();
                 const isolate =
                     this._settings?.get_boolean('isolate-minimized') ?? true;
-                const ws = win.get_workspace();
 
                 if (win.minimized) {
                     // Check visibility (factors in win._isHidden from App Switcher)
@@ -1201,16 +1216,12 @@ export class MinimizedWindowsManager {
                             this._dash?._queueRedisplay();
                         }
                     }
-
-                    // Emit signal to update overview clones
-                    if (ws) ws.emit('window-removed', win);
                 } else {
                     // Remove icon when window is unminimized
                     this._removeIcon(winId);
                     this._dash?._queueRedisplay();
-                    // Emit signal to update overview clones
-                    if (ws) ws.emit('window-added', win);
                 }
+                this._syncOverviewWindow(win);
             })
         );
 
@@ -1243,8 +1254,6 @@ export class MinimizedWindowsManager {
                 if (icon) icon.updateLabel();
             })
         );
-
-        this._windowSignals.set(winId, ids);
     }
 }
 

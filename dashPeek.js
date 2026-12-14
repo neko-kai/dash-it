@@ -16,6 +16,7 @@ import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 
+import {TransientSignalHolder} from 'resource:///org/gnome/shell/misc/signalTracker.js';
 import * as Layout from 'resource:///org/gnome/shell/ui/layout.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
@@ -81,6 +82,8 @@ class DashPeekManager extends GObject.Object {
 
         /** @private @type {Array<{obj: GObject.Object, id: number}>} Tracked signals */
         this._signals = [];
+        this._menuSignals = new TransientSignalHolder();
+        this._toggleDashAction = Meta.KeyBindingAction.NONE;
 
         /** @private @type {number|null} Signal ID for the stage key-press escape handler */
         this._escapeKeyId = null;
@@ -127,7 +130,12 @@ class DashPeekManager extends GObject.Object {
         /** @private @type {Function|null} Saved completed_minimize for restore */
         this._origCompletedMinimize = null;
 
-        this._setup();
+        try {
+            this._setup();
+        } catch (error) {
+            this.destroy();
+            throw error;
+        }
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -148,6 +156,16 @@ class DashPeekManager extends GObject.Object {
         } else {
             this._moveDashToDesktop();
         }
+
+        this._toggleDashAction = Main.wm.addKeybinding(
+            'toggle-dash',
+            this._settings,
+            Meta.KeyBindingFlags.NONE,
+            Shell.ActionMode.NORMAL,
+            () => this._toggleDash()
+        );
+        if (this._toggleDashAction === Meta.KeyBindingAction.NONE)
+            console.warn('Dash It! Could not register the toggle-dash shortcut');
     }
 
     /**
@@ -663,18 +681,13 @@ class DashPeekManager extends GObject.Object {
                 }
             };
 
-            // Catch explicit actor destruction while still in the scene graph.
-            // Direct connect (not tracked in _signals) — GObject auto-invalidates
-            // these when the child is destroyed, so tracking them would leave
-            // stale IDs that throw on disconnect during extension cleanup.
-            child.connect('destroy', killMenuGhost);
-
-            // Catch unparenting events (which snaps the actor to 0,0).
-            // 'notify::mapped' fires exactly as the actor detaches from the scene graph,
-            // whereas 'child-removed' fires too late.
-            child.connect('notify::mapped', () => {
-                if (!child.mapped) killMenuGhost();
-            });
+            child.connectObject(
+                'destroy', killMenuGhost,
+                'notify::mapped', () => {
+                    if (!child.mapped) killMenuGhost();
+                },
+                this._menuSignals
+            );
         };
 
         this._dash._box.get_children().forEach(setupDestroyWatch);
@@ -723,8 +736,6 @@ class DashPeekManager extends GObject.Object {
 
     /**
      * Hook into the shell minimize/unminimize pipeline.
-     * Replaces the completed_minimize no-op and _shouldAnimateActor so our
-     * animation drives the sequence instead of GNOME's default.
      *
      * @private
      * @returns {void}
@@ -733,8 +744,7 @@ class DashPeekManager extends GObject.Object {
         // Suppress GNOME's built-in minimize animation via shared registry
         if (!Main.wm._animateActorFilters_mrPixel) {
             Main.wm._animateActorFilters_mrPixel = new Set();
-            Main.wm._origShouldAnimateActor_mrPixel =
-                Main.wm._shouldAnimateActor.bind(Main.wm);
+            Main.wm._origShouldAnimateActor_mrPixel = Main.wm._shouldAnimateActor;
             Main.wm._shouldAnimateActor = (actor, types) => {
                 for (const filter of Main.wm._animateActorFilters_mrPixel) {
                     if (!filter(actor, types)) return false;
@@ -746,17 +756,19 @@ class DashPeekManager extends GObject.Object {
         this._animateActorFilter = actor => !actor?._isDashPeekAnimating;
         Main.wm._animateActorFilters_mrPixel.add(this._animateActorFilter);
 
-        // Store and replace completed_minimize with a no-op so we call it manually
-        this._origCompletedMinimize = Main.wm._shellwm.completed_minimize.bind(
-            Main.wm._shellwm
-        );
-        Main.wm._shellwm.completed_minimize = () => {};
+        const wm = global.window_manager;
+        const nativeMinimizes = new WeakSet(Main.wm._minimizing);
+        this._origCompletedMinimize = wm.completed_minimize;
+        wm.completed_minimize = actor => {
+            if (nativeMinimizes.delete(actor))
+                this._origCompletedMinimize.call(wm, actor);
+        };
 
-        this._minimizeId = global.window_manager.connect(
+        this._minimizeId = wm.connect(
             'minimize',
             (_wm, actor) => this._animateMinimize(actor)
         );
-        this._unminimizeId = global.window_manager.connect(
+        this._unminimizeId = wm.connect(
             'unminimize',
             (_wm, actor) => this._animateUnminimize(actor)
         );
@@ -798,7 +810,7 @@ class DashPeekManager extends GObject.Object {
         }
 
         if (this._origCompletedMinimize) {
-            Main.wm._shellwm.completed_minimize = this._origCompletedMinimize;
+            global.window_manager.completed_minimize = this._origCompletedMinimize;
             this._origCompletedMinimize = null;
         }
 
@@ -852,14 +864,10 @@ class DashPeekManager extends GObject.Object {
      */
     _animateMinimize(actor) {
         const win = actor.meta_window;
+        const completedMinimize = this._origCompletedMinimize.bind(global.window_manager);
 
-        if (win?._isHidden || win?._isHideOperation) {
-            this._origCompletedMinimize(actor);
-            return;
-        }
-
-        if (Main.overview.visible) {
-            this._origCompletedMinimize(actor);
+        if (win?._isHidden || win?._isHideOperation || Main.overview.visible) {
+            completedMinimize(actor);
             return;
         }
 
@@ -884,7 +892,6 @@ class DashPeekManager extends GObject.Object {
 
         const D = DashPeekManager.ANIM_DURATION;
         const R = DashPeekManager.BOUNCE_RATIO;
-        const completedMinimize = this._origCompletedMinimize;
         const finish = () => {
             actor.hide();
             this._resetActor(actor);
@@ -983,6 +990,9 @@ class DashPeekManager extends GObject.Object {
      * @returns {void}
      */
     destroy() {
+        if (this._toggleDashAction !== Meta.KeyBindingAction.NONE)
+            Main.wm.removeKeybinding('toggle-dash');
+
         if (this._hideTimeoutId) {
             GLib.source_remove(this._hideTimeoutId);
             this._hideTimeoutId = null;
@@ -992,6 +1002,7 @@ class DashPeekManager extends GObject.Object {
             this._menuWatchId = null;
         }
 
+        this._menuSignals.destroy();
         this._signals.forEach(({obj, id}) => obj.disconnect(id));
         this._signals = [];
 
@@ -1026,16 +1037,6 @@ export function enable(settings) {
     if (_peekManager) return;
 
     _peekManager = new DashPeekManager(settings);
-
-    Main.wm.addKeybinding(
-        'toggle-dash',
-        settings,
-        Meta.KeyBindingFlags.NONE,
-        Shell.ActionMode.NORMAL,
-        () => {
-            if (_peekManager) _peekManager._toggleDash();
-        }
-    );
 }
 
 /**
@@ -1043,7 +1044,6 @@ export function enable(settings) {
  */
 export function disable() {
     if (!_peekManager) return;
-    Main.wm.removeKeybinding('toggle-dash');
     _peekManager.destroy();
     _peekManager = null;
 }

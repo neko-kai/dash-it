@@ -463,7 +463,12 @@ export class DashShortcutsManager {
         /** @private @type {St.Widget|null} Separator between shortcuts and volumes */
         this._volumeSeparator = null;
 
-        this._setup();
+        try {
+            this._setup();
+        } catch (error) {
+            this.destroy();
+            throw error;
+        }
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -753,6 +758,23 @@ export class DashShortcutsManager {
     _addTrash() {
         if (this._trashIcon) return;
 
+        const trashFile = Gio.File.new_for_uri('trash:///');
+        try {
+            this._trashFileMonitor = trashFile.monitor_directory(
+                Gio.FileMonitorFlags.NONE,
+                null
+            );
+        } catch (error) {
+            if (
+                error instanceof GLib.Error &&
+                error.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_SUPPORTED)
+            ) {
+                console.warn(`Dash It! Trash shortcut unavailable: ${error.message}`);
+                return;
+            }
+            throw error;
+        }
+
         // Initialise with the empty icon — _updateTrashMenu() sets the real state
         this._trashIcon = new DashShortcutIcon(
             this._dash,
@@ -766,12 +788,6 @@ export class DashShortcutsManager {
         this._dash._hookUpLabel(this._trashIcon, this._trashIcon);
         this._trashIcon.icon.setIconSize(this._dash.iconSize);
         this._trashIcon.show(false);
-
-        const trashFile = Gio.File.new_for_uri('trash:///');
-        this._trashFileMonitor = trashFile.monitor_directory(
-            Gio.FileMonitorFlags.NONE,
-            null
-        );
 
         // Single handler drives both the icon and menu from one query
         this._trashChangedId = this._trashFileMonitor.connect('changed', () =>
@@ -788,15 +804,15 @@ export class DashShortcutsManager {
      * @private
      */
     _removeTrash() {
-        if (!this._trashIcon) return;
-
-        if (this._trashChangedId && this._trashFileMonitor) {
-            this._trashFileMonitor.disconnect(this._trashChangedId);
+        if (this._trashFileMonitor) {
+            if (this._trashChangedId)
+                this._trashFileMonitor.disconnect(this._trashChangedId);
             this._trashFileMonitor.cancel();
             this._trashFileMonitor = null;
             this._trashChangedId = null;
         }
 
+        if (!this._trashIcon) return;
         this._box.remove_child(this._trashIcon);
         this._trashIcon.destroy();
         this._trashIcon = null;
@@ -1030,6 +1046,7 @@ export class DashShortcutsManager {
         }
 
         this._box.insert_child_at_index(icon, insertIndex);
+        this._volumeIcons.set(uri, icon);
         this._dash._hookUpLabel(icon, icon);
 
         icon.icon.setIconSize(this._dash.iconSize);
@@ -1110,7 +1127,6 @@ export class DashShortcutsManager {
             },
         ]);
 
-        this._volumeIcons.set(uri, icon);
         this._updateVolumeSeparator();
         this._dash?._queueRedisplay();
     }
