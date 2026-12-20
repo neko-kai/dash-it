@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [[ ${1:-} == --help ]]; then
-    printf '%s\n' 'DOCK_DIR=/path/to/dash-to-dock@micxgx.gmail.com bash tests/run.sh [minimize|replug|startup|startup-dock|trash|folder|rollback]...' \
+    printf '%s\n' 'DOCK_DIR=/path/to/dash-to-dock@micxgx.gmail.com bash tests/run.sh [minimize|replug|startup|startup-dock|trash|folder|rollback|position|dual]...' \
         'Runs all cases by default. Override DASH_IT_DIR, GNOME_SHELL, GTK4_DEMO or XDG_DATA_DIRS as needed.' \
         'Requires headless GNOME Shell, gtk4-demo, gsettings, dbus-run-session, timeout and (for replug) PipeWire.'
     exit 0
@@ -20,11 +20,11 @@ done
 demo=$(command -v "${GTK4_DEMO:-gtk4-demo}") || { echo 'Set GTK4_DEMO to gtk4-demo' >&2; exit 1; }
 root=$(mktemp -d "${TMPDIR:-/tmp}/dash-it.XXXXXX")
 trap 'rm -rf -- "$root"' EXIT
-if (($# == 0)); then set -- minimize replug startup startup-dock trash folder rollback; fi
+if (($# == 0)); then set -- minimize replug startup startup-dock trash folder rollback position dual; fi
 failed=0
 for scenario; do
     case $scenario in
-        minimize|replug|startup|startup-dock|trash|folder|rollback) ;;
+        minimize|replug|startup|startup-dock|trash|folder|rollback|position|dual) ;;
         *) echo "Unknown scenario: $scenario (see --help)" >&2; exit 1 ;;
     esac
     dir=$(mktemp -d "$root/XXXXXX")
@@ -70,7 +70,16 @@ gsettings set org.gnome.shell disable-user-extensions false
 gsettings set org.gnome.shell allow-extension-installation false
 gsettings set org.gnome.shell welcome-dialog-last-shown-version 51.1
 gsettings set org.gnome.shell enabled-extensions "[$enabled]"
-gsettings set org.gnome.shell favorite-apps "['org.gtk.Demo4.desktop']"
+favorites="'org.gtk.Demo4.desktop'"
+if [[ $SCENARIO == position || $SCENARIO == dual ]]; then
+    count=8
+    [[ $SCENARIO == dual ]] && count=30
+    for ((n=1; n<=count; n++)); do
+        printf '[Desktop Entry]\nType=Application\nName=App %s\nExec=true\nIcon=folder\n' "$n" > "$XDG_DATA_HOME/applications/app$n.desktop"
+        favorites+=", 'app$n.desktop'"
+    done
+fi
+gsettings set org.gnome.shell favorite-apps "[$favorites]"
 gsettings --schemadir "$DASH_IT_DIR/schemas" set org.gnome.shell.extensions.dash-it peek-enabled "$peek"
 gsettings --schemadir "$DASH_IT_DIR/schemas" set org.gnome.shell.extensions.dash-it show-trash "$trash"
 gsettings --schemadir "$DOCK_DIR/schemas" set org.gnome.shell.extensions.dash-to-dock show-mounts false
@@ -78,7 +87,9 @@ gsettings --schemadir "$DOCK_DIR/schemas" set org.gnome.shell.extensions.dash-to
 gsettings --schemadir "$DOCK_DIR/schemas" set org.gnome.shell.extensions.dash-to-dock disable-overview-on-startup false
 
 monitor=(--virtual-monitor 1280x800)
-if [[ $SCENARIO == replug ]]; then
+if [[ $SCENARIO == dual ]]; then
+    monitor+=(--virtual-monitor 1024x768)
+elif [[ $SCENARIO == replug ]]; then
     monitor=()
     command -v pipewire >/dev/null || { echo 'Missing PipeWire' >&2; exit 1; }
     pipewire &

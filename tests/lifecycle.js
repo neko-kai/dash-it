@@ -198,6 +198,142 @@ async function rollback(win, native) {
     checkOverview(win, native, false);
 }
 
+function checkPosition(dash, edge) {
+    const {x, y, width, height} = Main.layoutManager.primaryMonitor;
+    const [first] = dash._box.get_children();
+    const last = dash.showAppsButton;
+    const center = actor => {
+        const [ax, ay] = actor.get_transformed_position();
+        const [w, h] = actor.get_transformed_size();
+        const cx = ax + w / 2;
+        const cy = ay + h / 2;
+        const hit = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, cx, cy);
+        check(actor.mapped && hit && actor.contains(hit), `${edge}: item not clickable at ${cx},${cy}`);
+        return [cx, cy];
+    };
+    const [fx, fy] = center(first);
+    const [lx, ly] = center(last);
+    const detail = `${edge}: first=${fx},${fy} last=${lx},${ly}`;
+    if (edge === 'bottom') {
+        check(Math.abs(fy - ly) < dash.iconSize / 2 && fx < lx && ly > y + height * 0.8, detail);
+    } else {
+        check(Math.abs(fx - lx) < dash.iconSize / 2 && fy < ly, detail);
+        const area = Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex);
+        const [, top] = dash.get_transformed_position();
+        const [, length] = dash.get_transformed_size();
+        check(Math.round(top) >= area.y && Math.round(top + length) <= area.y + area.height,
+            `${edge}: dash at ${top} with height ${length} exceeds work area`);
+        const divider = dash._box.get_children().find(item => item.has_style_class_name('dash-separator'));
+        if (divider) check(divider.width > divider.height, `${edge}: divider ${divider.width}×${divider.height}`);
+        check(edge === 'left' ? lx < x + width * 0.2 : lx > x + width * 0.8, detail);
+    }
+}
+
+async function centeredPointer() {
+    const {x, y, width, height} = Main.layoutManager.primaryMonitor;
+    const pointer = global.stage.context.get_backend().get_default_seat()
+        .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+    for (let i = 0; i < 2; i++) {
+        pointer.notify_absolute_motion(GLib.get_monotonic_time(), x + width / 2, y + height / 2);
+        await wait(100);
+    }
+    return pointer;
+}
+
+async function dual(native, settings) {
+    const primary = Main.layoutManager.primaryMonitor;
+    const second = Main.layoutManager.monitors.find(m => m.index !== primary.index);
+    const right = second.x === primary.x + primary.width;
+    check(right || second.x + second.width === primary.x, 'Expected adjacent virtual monitors');
+    const edge = right ? 'right' : 'left';
+    settings.set_string('dash-position', edge);
+    settings.set_boolean('peek-enabled', true);
+    await wait(650);
+    const items = native._box.get_children();
+    const direction = native.text_direction;
+    native.text_direction = Clutter.TextDirection.RTL;
+    native.handleDragOver(items[2].child, null, 0, items[0].height / 2, 0);
+    const slot = native._dragPlaceholderPos;
+    native._clearDragPlaceholder();
+    native.text_direction = direction;
+    await wait(350);
+    const pointer = await centeredPointer();
+    Main.overview.hide();
+    await wait(550);
+    const dx = right ? primary.width : -primary.width;
+    pointer.notify_relative_motion(GLib.get_monotonic_time(), dx, 0);
+    await wait(400);
+    const crossing = second.width / 2;
+    pointer.notify_relative_motion(GLib.get_monotonic_time(), right ? crossing : -crossing, 0);
+    await wait(250);
+    const [x] = global.get_pointer();
+    check(!Main.overview.visible && x > second.x && x < second.x + second.width,
+        `Pointer stuck at ${x}, expected monitor at ${second.x}`);
+    check(slot === 0, `Cannot drag a favorite to the top in RTL: slot ${slot}`);
+    checkPosition(native, edge);
+    Main.overview.show();
+    await wait(600);
+    checkPosition(native, edge);
+}
+
+async function position(win, native, settings) {
+    settings.set_boolean('show-folder', true);
+    win.minimize();
+    await wait(650);
+    for (const edge of ['left', 'right', 'bottom']) {
+        settings.set_string('dash-position', edge);
+        await wait(500);
+        checkOverview(win, native, false);
+        checkPosition(native, edge);
+    }
+    settings.set_boolean('peek-enabled', true);
+    const pointer = await centeredPointer();
+    Main.overview.hide();
+    await wait(650);
+    const {width, height} = Main.layoutManager.primaryMonitor;
+    for (const edge of ['right', 'left', 'bottom']) {
+        settings.set_string('dash-position', edge);
+        await wait(350);
+        const [x, y] = native.showAppsButton.get_transformed_position();
+        const [w, h] = native.showAppsButton.get_transformed_size();
+        check(x >= width || x + w <= 0 || y >= height || y + h <= 0,
+            `${edge}: hidden dash still on screen at ${x},${y}`);
+        pointer.notify_absolute_motion(GLib.get_monotonic_time(), width / 2, height / 2);
+        await wait(100);
+        const dx = edge === 'bottom' ? 0 : edge === 'left' ? -width : width;
+        const dy = edge === 'bottom' ? height : 0;
+        pointer.notify_relative_motion(GLib.get_monotonic_time(), dx, dy);
+        await wait(100);
+        pointer.notify_relative_motion(GLib.get_monotonic_time(), dx, dy);
+        await wait(400);
+        check(!Main.overview.visible, `${edge}: expected desktop overlay`);
+        checkPosition(native, edge);
+        const moved = edge === 'right' ? 'left' : 'right';
+        settings.set_string('dash-position', moved);
+        await wait(400);
+        checkPosition(native, moved);
+        Main.overview.show();
+        await wait(500);
+        checkPosition(native, moved);
+        Main.overview.hide();
+        await wait(550);
+    }
+    pointer.notify_absolute_motion(GLib.get_monotonic_time(), width / 2, height / 2);
+    settings.set_string('dash-position', 'left');
+    await wait(350);
+    Main.extensionManager.enableExtension(dock);
+    await wait(600);
+    Main.overview.show();
+    await wait(650);
+    checkOverview(win, native, true);
+    Main.extensionManager.disableExtension(dock);
+    await wait(700);
+    checkPosition(native, 'left');
+    Main.extensionManager.disableExtension(dashIt);
+    await wait(600);
+    checkPosition(native, 'bottom');
+}
+
 async function run() {
     check(Main.layoutManager._startingUp, 'Probe loaded after startup');
     const native = Main.overview.dash;
@@ -235,6 +371,14 @@ async function run() {
             return;
         }
         const settings = Main.extensionManager.lookup(dashIt).stateObj.getSettings();
+        if (scenario === 'dual') {
+            await dual(native, settings);
+            return;
+        }
+        if (scenario === 'position') {
+            await position(win, native, settings);
+            return;
+        }
         if (scenario === 'folder') {
             await folder(native, settings);
             return;

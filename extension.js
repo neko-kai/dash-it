@@ -10,11 +10,13 @@
 
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import St from 'gi://St';
 import {Dash} from 'resource:///org/gnome/shell/ui/dash.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as DashExtension from './dashExtension.js';
 import * as DashPeek from './dashPeek.js';
+import {SideDash} from './dashPosition.js';
 
 export default class DashItExtension extends Extension {
     enable() {
@@ -26,7 +28,9 @@ export default class DashItExtension extends Extension {
 
         Main.uiGroup.connectObject('destroy', () => this.disable(), this);
         const queueSync = () => this._queueSync();
-        this._settings.connectObject('changed::peek-enabled', queueSync, this);
+        this._settings.connectObject(
+            'changed::peek-enabled', queueSync,
+            'changed::dash-position', queueSync, this);
         Main.extensionManager.connectObject('extension-state-changed', queueSync, this);
         if (Main.layoutManager._startingUp)
             Main.layoutManager.connectObject('startup-complete', queueSync, this);
@@ -48,13 +52,21 @@ export default class DashItExtension extends Extension {
         const dash = Main.overview.dash;
         const native = dash instanceof Dash;
         const peek = native && this._settings.get_boolean('peek-enabled');
-        if (dash === this._dash && peek === !!DashPeek.getManager()) return;
-
-        this._unbindDash();
-        if (!dash?._box) return;
-
+        const side = native ? St.Side[this._settings.get_string('dash-position').toUpperCase()] : null;
+        const manager = DashPeek.getManager();
         try {
-            if (peek) DashPeek.enable(this._settings);
+            if (dash === this._dash && peek === !!manager) {
+                if (native && side !== this._side) {
+                    this._setPosition(dash, side);
+                    manager?.setSide(side);
+                }
+                return;
+            }
+
+            this._unbindDash();
+            if (!dash?._box) return;
+            if (native) this._setPosition(dash, side);
+            if (peek) DashPeek.enable(this._settings, side);
             DashExtension.enable(this._settings, DashPeek.getManager());
 
             this._dash = dash;
@@ -70,11 +82,24 @@ export default class DashItExtension extends Extension {
         }
     }
 
+    _setPosition(dash, side) {
+        this._sideDash?.destroy();
+        this._sideDash = null;
+        this._side = side;
+        if (side !== St.Side.BOTTOM) {
+            this._sideDash = new SideDash(dash, Main.overview._overview._controls, side);
+            this._sideDash.enable();
+        }
+    }
+
     _unbindDash() {
         this._dash?.disconnectObject(this);
         this._dash = null;
         DashExtension.disable();
         DashPeek.disable();
+        this._sideDash?.destroy();
+        this._sideDash = null;
+        this._side = null;
     }
 
     disable() {

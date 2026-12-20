@@ -346,7 +346,7 @@ const MinimizedWindowIcon = GObject.registerClass(
             this.label?.hide();
 
             if (!this._menu) {
-                this._menu = new PopupMenu.PopupMenu(this, 0.5, St.Side.BOTTOM);
+                this._menu = new PopupMenu.PopupMenu(this, 0.5, this._popupMenuSide ?? St.Side.BOTTOM);
 
                 this._menu.actor.add_style_class_name('window-menu');
 

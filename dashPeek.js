@@ -15,6 +15,7 @@ import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
+import St from 'gi://St';
 
 import {TransientSignalHolder} from 'resource:///org/gnome/shell/misc/signalTracker.js';
 import * as Layout from 'resource:///org/gnome/shell/ui/layout.js';
@@ -32,6 +33,7 @@ const HOT_EDGE_PRESSURE_TIMEOUT = 1000;
 
 /** @constant {number} Pixels of pressure required to trigger the hot edge */
 const HOT_EDGE_PRESSURE_THRESHOLD = 100;
+const DASH_MAX_HEIGHT_RATIO = 0.16;
 
 /** @constant {number} Initial autohide delay after pointer leaves the Dash (ms) */
 const AUTOHIDE_TIMEOUT = 200;
@@ -66,8 +68,9 @@ class DashPeekManager extends GObject.Object {
     /**
      * @param {Gio.Settings} settings - Extension GSettings instance
      */
-    constructor(settings) {
+    constructor(settings, side) {
         super();
+        this._side = side;
         
         /** @private @type {Gio.Settings} */
         this._settings = settings;
@@ -180,28 +183,21 @@ class DashPeekManager extends GObject.Object {
 
         // Prepare desktop properties while Dash is still in controls
         this._dash.remove_all_transitions();
+        this._dash.translation_x = 0;
         this._dash.translation_y = 0;
-        this._dash.set_pivot_point(0.5, 1.0);
         this._dash._dashContainer.track_hover = true;
         this._dash._dashContainer.reactive = true;
 
         // Move to chrome IMMEDIATELY, rather than waiting for _showDash
         controls.remove_child(this._dash);
-        Main.layoutManager.addChrome(this._dash);
-        Main.uiGroup.set_child_above_sibling(
-            this._dash,
-            Main.layoutManager.panelBox
-        );
-
-        // Set up barrier for the idle (hidden) state
-        this._updateMonitorGeometry();
-
+        this._chrome = new St.Bin({child: this._dash, clip_to_allocation: true});
+        this._chrome.connect('notify::width', () => this._updateDashPosition());
+        this._chrome.connect('notify::height', () => this._updateDashPosition());
+        Main.layoutManager.addChrome(this._chrome);
+        Main.uiGroup.set_child_above_sibling(this._chrome, Main.layoutManager.panelBox);
         this._dash.add_style_class_name('dash-peek');
-
-        // Position it off-screen so it's ready to animate up, but leave it "visible"
-        // so Clutter maintains layout allocation for window targeting calculations
-        this._dash.translation_y = this._dash.height + this._dash.margin_bottom;
         this._isPeeking = false;
+        this._updateMonitorGeometry();
     }
 
     /**
@@ -211,13 +207,12 @@ class DashPeekManager extends GObject.Object {
      * @returns {void}
      */
     _restoreDashFromDesktop() {
+        if (!this._chrome) return;
+        this._destroyBarrier();
         this._dash.remove_all_transitions();
+        this._dash.translation_x = 0;
         this._dash.translation_y = 0;
         this._dash.reactive = true;
-        this._dash.set_pivot_point(0, 0);
-
-        // Reset explicit sizing and state ---
-        this._dash.set_width(-1); // -1 restores Clutter's natural dynamic sizing
         this._dash._dashContainer.track_hover = false;
 
         // Clean up escape handler if Dash was shown on desktop
@@ -227,11 +222,12 @@ class DashPeekManager extends GObject.Object {
         }
 
         const controls = Main.overview._overview._controls;
-        if (!controls.get_children().includes(this._dash)) {
-            // Dash is in chrome (was shown) — move back to controls
-            Main.layoutManager.removeChrome(this._dash);
-            controls.insert_child_at_index(this._dash, this._dashIdx);
-        }
+        const chrome = this._chrome;
+        this._chrome = null;
+        chrome.child = null;
+        Main.layoutManager.removeChrome(chrome);
+        chrome.destroy();
+        controls.insert_child_at_index(this._dash, this._dashIdx);
 
         // Always reflow for the overview
         this._dash.remove_style_class_name('dash-peek');
@@ -268,35 +264,47 @@ class DashPeekManager extends GObject.Object {
      * @returns {void}
      */
     _updateMonitorGeometry() {
+        if (!this._chrome) return;
         const monitor = Main.layoutManager.primaryMonitor;
-        if (!monitor) return;
-
-        // Constrain Dash to monitor width, let Clutter determine natural height
-        this._dash.set_size(monitor.width, -1);
-
+        if (!monitor) {
+            this._destroyBarrier();
+            return;
+        }
+        const area = Main.layoutManager.getWorkAreaForMonitor(monitor.index);
+        const length = this._side === St.Side.BOTTOM ? monitor.width :
+            area.height - this._dash._background.get_theme_node().get_vertical_padding();
+        this._dash.setMaxSize(length, Math.round(area.height * DASH_MAX_HEIGHT_RATIO));
         this._rebuildBarrier();
         this._updateDashPosition();
     }
 
-    /**
-     * Position the Dash centered at the bottom of the primary monitor.
-     * Always reads primaryMonitor fresh — no stale cache.
-     *
-     * @private
-     * @returns {void}
-     */
+    setSide(side) {
+        this._side = side;
+        if (!this._chrome) return;
+        this._dash.remove_all_transitions();
+        this._dash.translation_x = 0;
+        this._dash.translation_y = 0;
+        this._updateMonitorGeometry();
+    }
+
+    _hiddenOffset() {
+        const {width, height} = this._chrome;
+        if (this._side === St.Side.BOTTOM)
+            return {translation_x: 0, translation_y: height};
+        return {translation_x: this._side === St.Side.LEFT ? -width : width, translation_y: 0};
+    }
+
     _updateDashPosition() {
-        if (Main.overview.visible) return;
-
-        const monitor = Main.layoutManager.primaryMonitor;
-        if (!monitor) return;
-
-        const x = Math.round(
-            monitor.x + (monitor.width - this._dash.width) / 2
-        );
-        const y = Math.round(monitor.y + monitor.height - this._dash.height);
-
-        this._dash.set_position(x, y);
+        if (!Main.layoutManager.primaryMonitor || !this._chrome) return;
+        const {width, height} = this._chrome;
+        const target = this._getDashTarget();
+        const x = this._side === St.Side.LEFT ? target.x :
+            this._side === St.Side.RIGHT ? target.x - width : target.x - width / 2;
+        const y = target.y - (this._side === St.Side.BOTTOM ? height : height / 2);
+        this._chrome.set_position(Math.round(x), Math.round(y));
+        if (!this._isPeeking && !this._dash.get_transition('translation-x') &&
+            !this._dash.get_transition('translation-y'))
+            this._dash.set(this._hiddenOffset());
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -308,11 +316,10 @@ class DashPeekManager extends GObject.Object {
      * @returns {void}
      */
     _destroyBarrier() {
-        if (this._barrier) {
-            this._pressureBarrier?.removeBarrier(this._barrier);
-            this._barrier.destroy();
-            this._barrier = null;
-        }
+        this._pressureBarrier?.destroy();
+        this._pressureBarrier = null;
+        this._barrier?.destroy();
+        this._barrier = null;
     }
 
     /**
@@ -322,30 +329,26 @@ class DashPeekManager extends GObject.Object {
     _rebuildBarrier() {
         this._destroyBarrier();
 
-        if (!this._pressureBarrier) {
-            this._pressureBarrier = new Layout.PressureBarrier(
-                HOT_EDGE_PRESSURE_THRESHOLD,
-                HOT_EDGE_PRESSURE_TIMEOUT,
-                Shell.ActionMode.NORMAL
-            );
-            this._pressureBarrier.connect('trigger', () =>
-                this._onEdgeTriggered()
-            );
-        }
+        this._pressureBarrier = new Layout.PressureBarrier(
+            HOT_EDGE_PRESSURE_THRESHOLD,
+            HOT_EDGE_PRESSURE_TIMEOUT,
+            Shell.ActionMode.NORMAL
+        );
+        this._pressureBarrier.connect('trigger', () => this._onEdgeTriggered());
 
         const monitor = Main.layoutManager.primaryMonitor;
-        if (!monitor) return;
-
-        const x1 = monitor.x;
-        const x2 = monitor.x + monitor.width;
+        const area = Main.layoutManager.getWorkAreaForMonitor(monitor.index);
+        const bottom = this._side === St.Side.BOTTOM;
+        const left = this._side === St.Side.LEFT;
+        const x = left ? monitor.x + 1 : monitor.x + monitor.width - 1;
         const y = monitor.y + monitor.height;
-
         const barrierParams = {
-            x1,
-            y1: y,
-            x2,
-            y2: y,
-            directions: Meta.BarrierDirection.NEGATIVE_Y,
+            x1: bottom ? monitor.x + 1 : x,
+            x2: bottom ? monitor.x + monitor.width - 1 : x,
+            y1: bottom ? y : area.y + 1,
+            y2: bottom ? y : area.y + area.height - 1,
+            directions: bottom ? Meta.BarrierDirection.NEGATIVE_Y :
+                left ? Meta.BarrierDirection.POSITIVE_X : Meta.BarrierDirection.NEGATIVE_X,
         };
 
         // Handle backend vs display API difference across GNOME versions
@@ -357,6 +360,16 @@ class DashPeekManager extends GObject.Object {
 
         this._barrier = new Meta.Barrier(barrierParams);
         this._pressureBarrier.addBarrier(this._barrier);
+        if (Main.layoutManager.monitors.length > 1) {
+            this._barrier.connect_after('hit', (barrier, event) => {
+                const nextX = bottom ? event.x : left ? monitor.x - 1 : monitor.x + monitor.width;
+                const nextY = bottom ? y : event.y;
+                const shared = Main.layoutManager.monitors.some(m =>
+                    nextX >= m.x && nextX < m.x + m.width && nextY >= m.y && nextY < m.y + m.height);
+                if (shared && (this._pressureBarrier._isTriggered || this._isPeeking || !this._canPeek()))
+                    barrier.release(event);
+            });
+        }
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -374,7 +387,7 @@ class DashPeekManager extends GObject.Object {
         this._isPeeking = true;
         this.emit('showing');
         this._dash.remove_all_transitions();
-        this._dash.translation_y = this._dash.height + this._dash.margin_bottom;
+        this._dash.set(this._hiddenOffset());
         this._dash.reactive = true;
 
         // Grab focus only if explicitly requested (e.g., via the Super+D hotkey)
@@ -387,6 +400,7 @@ class DashPeekManager extends GObject.Object {
         }
 
         this._dash.ease({
+            translation_x: 0,
             translation_y: 0,
             duration: PEEK_ANIMATION_DURATION,
             mode: Clutter.AnimationMode.EASE_OUT_QUAD,
@@ -427,11 +441,12 @@ class DashPeekManager extends GObject.Object {
 
         this._dash.remove_all_transitions();
         this._dash.ease({
-            translation_y: this._dash.height + this._dash.margin_bottom,
+            ...this._hiddenOffset(),
             duration: PEEK_ANIMATION_DURATION,
             delay: PEEK_ANIMATION_DURATION,
             mode: Clutter.AnimationMode.EASE_IN_BACK,
             onComplete: () => {
+                this._dash.set(this._hiddenOffset());
                 this._dash.reactive = false;
             },
         });
@@ -441,26 +456,20 @@ class DashPeekManager extends GObject.Object {
     // Signal Handlers
     // ─────────────────────────────────────────────────────────────────────────
 
+    _canPeek() {
+        const [, , buttonMask] = global.get_pointer();
+        const buttons = Clutter.ModifierType.BUTTON1_MASK |
+            Clutter.ModifierType.BUTTON2_MASK | Clutter.ModifierType.BUTTON3_MASK;
+        return !Main.layoutManager.primaryMonitor?.inFullscreen && !Main.overview.visible &&
+            (Main.actionMode & Shell.ActionMode.NORMAL) && !(buttonMask & buttons);
+    }
+
     /**
      * @private
      * @returns {void}
      */
     _onEdgeTriggered() {
-        if (
-            Main.layoutManager.primaryMonitor?.inFullscreen ||
-            Main.overview.visible
-        )
-            return;
-
-        // Suppress trigger if any mouse button is held
-        const [, , buttonMask] = global.get_pointer();
-        if (
-            buttonMask &
-            (Clutter.ModifierType.BUTTON1_MASK |
-                Clutter.ModifierType.BUTTON2_MASK |
-                Clutter.ModifierType.BUTTON3_MASK)
-        )
-            return;
+        if (!this._canPeek()) return;
 
         if (!this._isPeeking) {
             this._showDash();
@@ -645,12 +654,8 @@ class DashPeekManager extends GObject.Object {
         this._connectSignal(Main.overview, 'item-drag-end', onDragEnd);
         this._connectSignal(Main.overview, 'item-drag-cancelled', onDragEnd);
 
-        // Reposition when Dash dimensions change (icons added/removed)
-        this._connectSignal(this._dash, 'notify::width', () =>
-            this._updateDashPosition()
-        );
-        this._connectSignal(this._dash, 'notify::height', () =>
-            this._updateDashPosition()
+        this._connectSignal(global.display, 'workareas-changed', () =>
+            this._updateMonitorGeometry()
         );
 
         /**
@@ -721,8 +726,6 @@ class DashPeekManager extends GObject.Object {
 
     // ─────────────────────────────────────────────────────────────────────────
     // Window Animations (minimize → Dash, unminimize ← Dash)
-    // Only active while Dash Peek is enabled — windows glide to/from the
-    // Dash position at the bottom of the screen.
     // ─────────────────────────────────────────────────────────────────────────
 
     /** @constant {number} Total animation duration in milliseconds */
@@ -830,9 +833,12 @@ class DashPeekManager extends GObject.Object {
      */
     _getDashTarget() {
         const monitor = Main.layoutManager.primaryMonitor;
+        if (this._side === St.Side.BOTTOM)
+            return {x: monitor.x + monitor.width / 2, y: monitor.y + monitor.height};
+        const area = Main.layoutManager.getWorkAreaForMonitor(monitor.index);
         return {
-            x: monitor.x + monitor.width / 2,
-            y: monitor.y + monitor.height,
+            x: this._side === St.Side.LEFT ? monitor.x : monitor.x + monitor.width,
+            y: area.y + area.height / 2,
         };
     }
 
@@ -1006,12 +1012,6 @@ class DashPeekManager extends GObject.Object {
         this._signals.forEach(({obj, id}) => obj.disconnect(id));
         this._signals = [];
 
-        this._destroyBarrier();
-        if (this._pressureBarrier) {
-            this._pressureBarrier.destroy();
-            this._pressureBarrier = null;
-        }
-
         if (this._escapeKeyId) {
             global.stage.disconnect(this._escapeKeyId);
             this._escapeKeyId = null;
@@ -1033,10 +1033,10 @@ let _peekManager = null;
  * @param {Gio.Settings} settings
  * @returns {void}
  */
-export function enable(settings) {
+export function enable(settings, side) {
     if (_peekManager) return;
 
-    _peekManager = new DashPeekManager(settings);
+    _peekManager = new DashPeekManager(settings, side);
 }
 
 /**
