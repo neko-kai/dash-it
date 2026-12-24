@@ -6,6 +6,26 @@
   transition: all 250ms ease-in;
 }
 
+#dash.dash-it-vertical .dash-background {
+  margin-bottom: 0;
+}
+
+#dash.dash-it-vertical .dash-separator {
+  height: 1px;
+  margin: 4px 0;
+}
+
+#dash.dash-it-vertical .dash-item-container .show-apps,
+#dash.dash-it-vertical .dash-item-container .overview-tile,
+#dash.dash-it-vertical .dash-item-container .grid-search-result {
+  padding-bottom: 0;
+  margin: 0;
+}
+
+#dash.dash-it-vertical .dash-item-container .app-grid-running-dot {
+  offset-y: 0;
+}
+
 /* Light-Style Extension Support */
 .dash-peek .dash-item-container .show-apps .overview-icon,
 .dash-peek .dash-item-container .overview-tile .overview-icon {

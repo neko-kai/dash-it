@@ -49,10 +49,31 @@ export class SettingsPage extends Adw.PreferencesPage {
         this._settings = settings;
         this._window = window;
 
+        this._buildPositionGroup();
         this._buildShortcutsGroup();
         this._buildDashPeekGroup();
         this._buildIsolationGroup();
         this._buildInfoGroup();
+    }
+
+    _buildPositionGroup() {
+        const group = new Adw.PreferencesGroup();
+        const row = new Adw.ComboRow({
+            title: _('Dash Position'),
+            subtitle: _('Overview and desktop overlay'),
+            model: Gtk.StringList.new([_('Bottom'), _('Left'), _('Right')]),
+            selected: this._settings.get_enum('dash-position'),
+        });
+        row.connect('notify::selected', () => {
+            if (row.selected !== this._settings.get_enum('dash-position'))
+                this._settings.set_enum('dash-position', row.selected);
+        });
+        this._settings.connect('changed::dash-position', () => {
+            row.selected = this._settings.get_enum('dash-position');
+        });
+        this._settings.bind_writable('dash-position', row, 'sensitive', false);
+        group.add(row);
+        this.add(group);
     }
 
     /**
@@ -319,7 +340,7 @@ export class SettingsPage extends Adw.PreferencesPage {
 
         const peekEnabledRow = new Adw.SwitchRow({
             title: _('Enable Overlay'),
-            subtitle: _('Touch the bottom screen edge to toggle the Dash'),
+            subtitle: _('Push against the selected screen edge to toggle the Dash'),
         });
         this._settings.bind(
             'peek-enabled',

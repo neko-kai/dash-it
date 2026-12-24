@@ -11,7 +11,8 @@ The extension relocates minimized windows from the workspace view to the Dash, f
 - **Trash Integration:** Optional module providing Trash access and direct management from the Dash.
 - **Drives & Volumes:** Optional module providing access to mounted removable and network drives (only visible when a drive is mounted).
 - **Granular Isolation:** Optional workspace isolation for minimized windows, running applications, or both.
-- **Dash Peek:** Optional desktop access to the GNOME Dash via a hot-edge triggered overlay.
+- **Dash Position:** Choose Bottom, Left or Right in Settings. Side positions stack icons vertically in the Overview and desktop overlay.
+- **Dash Peek:** Optional desktop access to the GNOME Dash by pushing against the selected screen edge.
 - **Hotkey Support:** Toggles the Dash via Super+D when Peek is enabled allowing Ctrl+Alt+Tab access.
 - **CtrlAltTab Support:** Full keyboard access via GNOME's Ctrl+Alt+Tab keyboard navigation.
 

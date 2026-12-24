@@ -1,6 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <schemalist gettext-domain="dash-it">
+  <enum id="org.gnome.shell.extensions.dash-it.Position">
+    <value nick="bottom" value="0"/>
+    <value nick="left" value="1"/>
+    <value nick="right" value="2"/>
+  </enum>
   <schema id="org.gnome.shell.extensions.dash-it" path="/org/gnome/shell/extensions/dash-it/">
+    <key name="dash-position" enum="org.gnome.shell.extensions.dash-it.Position">
+      <default>'bottom'</default>
+      <summary>Dash position in the Overview and desktop overlay</summary>
+    </key>
     <key name="show-folder" type="b">
       <default>false</default>
       <summary>Show folder shortcut in Dash</summary>
