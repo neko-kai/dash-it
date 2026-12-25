@@ -49,7 +49,27 @@ msgstr ""
 msgid "Settings"
 msgstr ""
 
-#: settings/settingsPage.js:66
+#: settings/settingsPage.js:63
+msgid "Dash Position"
+msgstr ""
+
+#: settings/settingsPage.js:64
+msgid "Overview and desktop overlay"
+msgstr ""
+
+#: settings/settingsPage.js:65
+msgid "Bottom"
+msgstr ""
+
+#: settings/settingsPage.js:65
+msgid "Left"
+msgstr ""
+
+#: settings/settingsPage.js:65
+msgid "Right"
+msgstr ""
+
+#: settings/settingsPage.js:86
 msgid "Extras"
 msgstr ""
 
@@ -129,8 +149,8 @@ msgstr ""
 msgid "Enable Overlay"
 msgstr ""
 
-#: settings/settingsPage.js:322
-msgid "Touch the bottom screen edge to toggle the Dash"
+#: settings/settingsPage.js:234
+msgid "Push against the selected screen edge to toggle the Dash"
 msgstr ""
 
 #: settings/settingsPage.js:341
